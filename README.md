@@ -23,6 +23,7 @@ The published dataset has **16,174 examples**. Its size comparison uses a matche
 | Inspect saved DEV155 losses and new DEV1250 critical flags | `./cluster python -m diagnostics.inspect_week_failures` |
 | Trace the shared critical cases and validate the arguments behind DEV155 losses | `./cluster python -m diagnostics.inspect_week_failure_details` |
 | Verify the targeted TRAIN supplement and fresh dialogue DEV on CPU | `./cluster python -m training.targeted_dialogues check` |
+| [Compare explicit history references on the same checkpoint](docs/experiments.md#compare-explicit-history-references) | `./cluster python -u history_prompt_ab.py --gpus 4` |
 | Run the regression tests on CPU | `./cluster python -m unittest discover -s tests -t .` |
 
 The GPU diagnostic uses the completed semantic-transfer run and its two step-8151 checkpoints. The weekly dataset check runs independently. Installation, experiment-specific dependencies, training commands, original limits and restart procedures are in the [experiment guide](docs/experiments.md).

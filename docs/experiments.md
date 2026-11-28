@@ -19,6 +19,22 @@ For the Qwen diagnostic or its CPU regression suite, also install the three refe
 
 A full Git checkout retains the historical source blobs used to authenticate older receipts. The [original experiment implementation](https://github.com/wassilysavin/for-mu-cluster/tree/013f8878f9658229f1c65d72af2a314db7631b7b) remains available for resuming a run created with that implementation.
 
+## Compare explicit history references
+
+Run this in the existing cluster tmux session, from this repository on `cluster-python` with the project environment active.
+
+```sh
+./cluster git pull --ff-only && ./cluster python -u history_prompt_ab.py --gpus 4
+```
+
+Both arms load the existing treatment checkpoint at step 7991 and evaluate all 1,250 public actual-history DEV cases. The control uses the existing prompt. The explicit arm adds an index of actual exchanges, scientific subanswers, revisions, failures and active clarifications. The original transcript and tool contract stay in the prompt. Both arms expose all 97 domain functions plus the currently legal dialogue functions. With an empty history their prompts are identical.
+
+Each arm uses four independent V100 replicas in parallel. A complete dialogue stays with one replica and continues from its own displayed output. Fixed-prefix cases use their authored histories. The arms run sequentially under the shared execution lease. Both use the same weights, greedy decoding and generation limits, with zero training updates.
+
+`runs/history-prompt-ab-v1/result.json` records the scores for each panel, including whole dialogues, outside-scope handling, critical and unresolved cases, and context overflows. The primary effect is the paired difference in complete supported answers and state on closed loop, with a 95% interval resampled by scenario family. This is a diagnostic comparison on public DEV.
+
+After an interruption, repeat `./cluster python -u history_prompt_ab.py --gpus 4` with the same checkout and GPU allocation. The runner verifies saved observations and generates the remaining cases. It enforces the 3 GB diagnostic disk budget and the 512 MiB physical reserve. To verify the frozen DEV and tool contract on CPU, run `./cluster python history_prompt_ab.py --check`.
+
 ## Targeted TRAIN supplement and dialogue DEV
 
 `assets/targeted-train-v1.jsonl` adds 141 examples for the errors shared by both weekly checkpoints. In 24 dialogue families, the same question follows four different histories. A prior failure can shift an answer ID, remove the requested answer or leave another clarification pending. Another 45 examples cover function selection and argument shape or values. The check verifies that 37 invalid argument mutations fail at execution.
