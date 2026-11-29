@@ -35,6 +35,20 @@ Each arm uses four independent V100 replicas in parallel. A complete dialogue st
 
 After an interruption, repeat `./cluster python -u history_prompt_ab.py --gpus 4` with the same checkout and GPU allocation. The runner verifies saved observations and generates the remaining cases. It enforces the 3 GB diagnostic disk budget and the 512 MiB physical reserve. To verify the frozen DEV and tool contract on CPU, run `./cluster python history_prompt_ab.py --check`.
 
+## Compare history formats on fixed prefixes
+
+After the earlier job exits, run this command from the repository in your cluster tmux session with the project environment active.
+
+```sh
+./cluster python -u history_prompt_abc.py --check && ./cluster python -u history_prompt_abc.py --gpus 4
+```
+
+The runner uses the saved `treatment-1729` checkpoint at step 7991. Each condition sees the same 288 reviewed public DEV prefixes and all 97 domain functions. `control` uses the standard prompt, `flat` and `indexed` add the same facts with the same instruction, and `instruction` adds only that instruction. Each prefix is evaluated independently with a neutral session ID. Four replicas process each condition under the shared execution lease. Model weights stay fixed.
+
+The primary contrast is indexed minus control on complete answer and state. The report also includes secondary contrasts, gains and losses, new automatically flagged critical errors, unresolved-score bounds and a paired interval over the 96 authored scenario blocks. The frozen scorer is used for this diagnostic. Source-level adjudication, generalization to new scenarios, multi-obligation scientific requests, whole dialogues and outside-scope quality require separate evidence.
+
+The CPU check verifies the tokenizer budget, full menu and reproduction of the authored scores. GPU execution requires four allocated V100s, the previously completed history experiment and parity receipt, and the existing LFS assets. The run enforces the 3 GB diagnostic disk budget and 512 MiB free-space reserve. Results go to `runs/history-prompt-abc-v1/result.json`. Repeat the same command after an interruption to continue from its last verified observation. The earlier A/B stays in `runs/history-prompt-ab-v1/` and uses its original commit for resume.
+
 ## Targeted TRAIN supplement and dialogue DEV
 
 `assets/targeted-train-v1.jsonl` adds 141 examples for the errors shared by both weekly checkpoints. In 24 dialogue families, the same question follows four different histories. A prior failure can shift an answer ID, remove the requested answer or leave another clarification pending. Another 45 examples cover function selection and argument shape or values. The check verifies that 37 invalid argument mutations fail at execution.

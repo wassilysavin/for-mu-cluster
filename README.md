@@ -23,6 +23,7 @@ The published dataset has **16,174 examples**. Its size comparison uses a matche
 | Inspect saved DEV155 losses and new DEV1250 critical flags | `./cluster python -m diagnostics.inspect_week_failures` |
 | Trace the shared critical cases and validate the arguments behind DEV155 losses | `./cluster python -m diagnostics.inspect_week_failure_details` |
 | Verify the targeted TRAIN supplement and fresh dialogue DEV on CPU | `./cluster python -m training.targeted_dialogues check` |
+| [Compare history formats on the same 288 prefixes](docs/experiments.md#compare-history-formats-on-fixed-prefixes) | `./cluster python -u history_prompt_abc.py --gpus 4` |
 | [Compare explicit history references on the same checkpoint](docs/experiments.md#compare-explicit-history-references) | `./cluster python -u history_prompt_ab.py --gpus 4` |
 | Run the regression tests on CPU | `./cluster python -m unittest discover -s tests -t .` |
 
