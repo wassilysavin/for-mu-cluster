@@ -19,6 +19,26 @@ For the Qwen diagnostic or its CPU regression suite, also install the three refe
 
 A full Git checkout retains the historical source blobs used to authenticate older receipts. The [original experiment implementation](https://github.com/wassilysavin/for-mu-cluster/tree/013f8878f9658229f1c65d72af2a314db7631b7b) remains available for resuming a run created with that implementation.
 
+## Scenario curriculum
+
+Use the `cluster-python` checkout with the completed weekly comparison and its two saved checkpoints. From an existing tmux session on the allocated four V100s, run
+
+```sh
+./cluster git pull --ff-only && ./cluster python -u scenario_compare.py --gpus 4
+```
+
+The runner checks the identities of the actual-history parent at step 7991 and the weekly full checkpoint at step 12035. It obtains the first two model responses for each of 4,044 TRAIN scenarios from the parent and records what was actually displayed. Those histories determine the training targets, including what can be repeated, corrected or retried after an unsuccessful reply. Three target turns per scenario plus 4,044 examples from the frozen weekly dataset give 16,176 presentations. A two-update numerical pilot runs separately. The new branch inherits the parent's optimizer and trains for 4,044 updates with one example per GPU per update. Both old checkpoints are reused directly.
+
+The new TRAIN combines 475 scientific source examples across seven workflows. Each new dialogue uses a distinct pair of scientific calls with their arguments. The 4,044 replay examples cover the 229 strata of the earlier TRAIN. The final training receipt counts the parent's actual errors and the supervised retries that followed them.
+
+All three checkpoints then pass through the same fresh DEV in closed loop. Each follows its own replies during 1,024 supported dialogues with one preselected target turn each. The suite also contains 128 standalone outside-scope requests. The 1,024 dialogues use distinct scientific pairs and 16 authored dialogue designs. The report gives paired gains and losses, results by design, success of whole dialogues, critical flags and unresolved reviews. Its primary comparison is the new checkpoint against the weekly full checkpoint. Independent expert review and browser acceptance use separate evidence.
+
+The bootstrap resamples the 16 dialogue designs. Estimates from this authored panel describe performance on these designs. Generalization to users' questions and variation across training seeds require separate measurements.
+
+Before publication, the CPU audit executed 12,132 TRAIN targets and 4,361 allowed DEV programs against the function registry on scripted histories. All 97 domain functions occurred in DEV. Reference DEV inputs ranged from 12,946 to 19,728 tokens. None of the 1,820 distinct normalized DEV questions occurred among the 15,214 question forms checked in earlier open TRAIN and DEV sets. Scientific facts and individual function calls recur by design. The unordered scientific call pairs are disjoint across the new TRAIN, fresh DEV and pairs found together in the weekly TRAIN.
+
+The shared execution lease, seven-day deadline and disk guard apply across restarts. After a disconnect, reattach to the running tmux session. If the process exited, repeat the launch command on the same revision. Completed rollout groups, optimizer checkpoints and DEV receipts provide resume points. The final report is `runs/scenario-curriculum-v1/result.json`. To verify the corpora on CPU only, use `./cluster python -u scenario_compare.py --check`.
+
 ## Compare explicit history references
 
 Run this in the existing cluster tmux session, from this repository on `cluster-python` with the project environment active.

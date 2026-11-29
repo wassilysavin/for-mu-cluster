@@ -14,6 +14,7 @@ The published dataset has **16,174 examples**. Its size comparison uses a matche
 
 | Task | Command |
 |---|---|
+| [Train on 4,044 new scenarios and compare three checkpoints on 1,024 fresh dialogues](docs/experiments.md#scenario-curriculum) | `./cluster python -u scenario_compare.py --gpus 4` |
 | Inspect weekly dataset coverage | `./cluster python audit_week_train.py` |
 | Check the historical dialogue experiment inputs | `./cluster python run.py --suite history check` |
 | Inspect the saved paraphrase/contrast comparison | `./cluster python inspect_transfer.py` |
