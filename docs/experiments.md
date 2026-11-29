@@ -73,6 +73,10 @@ Startup replays all authored programs, checks both prompt lengths and verifies t
 
 `result.json` records paired gains and losses, changes within each design block, newly flagged critical cases and the possible net change under unresolved reviews. The two-sided exact McNemar test and paired intervals describe sampling uncertainty under an independent-root model. The unresolved bounds separately describe grading uncertainty. Review new critical flags and discordant outputs before proposing any change to the default prompt.
 
+After completion, run `./cluster python -m diagnostics.inspect_history_probe` for a short CPU report. It verifies the eight saved observation files, replays the recorded answers, and counts each scenario where both arms missed. The table assigns one type to each automatically determined nonpass and shows how often both arms share that type. For rejected arguments it compares the saved calls with the frozen alternatives, preserving ties and mixed differences. Three examples illustrate the most frequent pairs of types.
+
+The review section counts scenarios disputed in control only, indexed only and both. A determined verdict paired with a disputed one still contributes to its own arm’s column. Add `--cases` to list the selected case IDs, grouped by the two verdicts. Classification describes the frozen evaluator and executor outputs. Independent scientific review is still required for disputed answers.
+
 These are authored engineering scenarios selected for coverage. They share domain functions and authorship and were not sampled from production traffic. They measure a single continuation with a supplied history. Independent end-to-end dialogues and representative user requests are needed to estimate application accuracy.
 
 For scale, if gains occur on 12% and losses on 2% of independent pairs, 192 pairs have about 97% power for a two-sided exact test at 5%. At gains of 6/288 and losses of 11/288, as in the older diagnostic, power is about 10% at 192 pairs and 82% at 1,700. These are calculated planning scenarios. The calculation averages the exact binomial test over the possible counts of discordant pairs.
