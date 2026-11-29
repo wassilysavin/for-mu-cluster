@@ -57,6 +57,26 @@ For a short read-only report of indexed-versus-control losses and newly flagged 
 
 The report verifies all four saved conditions and lists the affected cases once. It shows the native calls, reference choices, displayed-answer excerpts and matches against frozen alternatives. The replay uses saved outputs and the exact evaluator. Its flags retain their automatic status.
 
+## Fresh history prompt comparison
+
+From the existing cluster checkout on `cluster-python` in tmux:
+
+```sh
+./cluster git pull --ff-only && ./cluster python -u history_probe.py --gpus 4
+```
+
+One frozen comparison measures the effect of adding the nested index to the stock prompt at treatment step 7991. Each prompt answers the same 192 authored questions about the same fixed histories, with all 97 domain functions available. Each scenario contributes one scored answer. Six design blocks of 32 cover dialogue repair, object selection, pending clarifications and everyday scientific follow-ups. The primary outcome requires the complete displayed answer and dialogue state to agree with a frozen allowed outcome. The older 288 cases are excluded from the denominator.
+
+Before publication we replayed the 470 history exchanges and all 237 allowed final programs. All 662 question texts were distinct after normalization, and none matched the 14,552 distinct normalized questions recovered from the 16 open TRAIN and DEV files. This comparison checks exact reuse of wording. Several scenarios intentionally exercise the same scientific functions and dialogue operations.
+
+Startup replays all authored programs, checks both prompt lengths and verifies the source checkpoint. Four GPU workers share each arm, and the two arms run in succession. Completed generations survive interruption. Rerun the same command to resume. The CPU preflight alone is available as `./cluster python history_probe.py --check`. Output is contained in `runs/history-probe-v1/` under the shared lease and existing disk limits.
+
+`result.json` records paired gains and losses, changes within each design block, newly flagged critical cases and the possible net change under unresolved reviews. The two-sided exact McNemar test and paired intervals describe sampling uncertainty under an independent-root model. The unresolved bounds separately describe grading uncertainty. Review new critical flags and discordant outputs before proposing any change to the default prompt.
+
+These are authored engineering scenarios selected for coverage. They share domain functions and authorship and were not sampled from production traffic. They measure a single continuation with a supplied history. Independent end-to-end dialogues and representative user requests are needed to estimate application accuracy.
+
+For scale, if gains occur on 12% and losses on 2% of independent pairs, 192 pairs have about 97% power for a two-sided exact test at 5%. At gains of 6/288 and losses of 11/288, as in the older diagnostic, power is about 10% at 192 pairs and 82% at 1,700. These are calculated planning scenarios. The calculation averages the exact binomial test over the possible counts of discordant pairs.
+
 ## Targeted TRAIN supplement and dialogue DEV
 
 `assets/targeted-train-v1.jsonl` adds 141 examples for the errors shared by both weekly checkpoints. In 24 dialogue families, the same question follows four different histories. A prior failure can shift an answer ID, remove the requested answer or leave another clarification pending. Another 45 examples cover function selection and argument shape or values. The check verifies that 37 invalid argument mutations fail at execution.
