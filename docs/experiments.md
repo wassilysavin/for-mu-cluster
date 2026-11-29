@@ -49,6 +49,14 @@ The primary contrast is indexed minus control on complete answer and state. The 
 
 The CPU check verifies the tokenizer budget, full menu and reproduction of the authored scores. GPU execution requires four allocated V100s, the previously completed history experiment and parity receipt, and the existing LFS assets. The run enforces the 3 GB diagnostic disk budget and 512 MiB free-space reserve. Results go to `runs/history-prompt-abc-v1/result.json`. Repeat the same command after an interruption to continue from its last verified observation. The earlier A/B stays in `runs/history-prompt-ab-v1/` and uses its original commit for resume.
 
+For a short read-only report of indexed-versus-control losses and newly flagged critical cases, run:
+
+```sh
+./cluster python -m diagnostics.inspect_history_prompt_abc
+```
+
+The report verifies all four saved conditions and lists the affected cases once. It shows the native calls, reference choices, displayed-answer excerpts and matches against frozen alternatives. The replay uses saved outputs and the exact evaluator. Its flags retain their automatic status.
+
 ## Targeted TRAIN supplement and dialogue DEV
 
 `assets/targeted-train-v1.jsonl` adds 141 examples for the errors shared by both weekly checkpoints. In 24 dialogue families, the same question follows four different histories. A prior failure can shift an answer ID, remove the requested answer or leave another clarification pending. Another 45 examples cover function selection and argument shape or values. The check verifies that 37 invalid argument mutations fail at execution.
