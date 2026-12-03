@@ -1,0 +1,216 @@
+import hashlib
+from io import BytesIO
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+from urllib.request import Request
+
+import qwen_transport
+from diagnostics import paired_qwen_runtime as teacher
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class ArtifactTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.payload = b"official pinned config"
+        self.enterContext(patch.object(teacher, "CONFIG_FILES", {"config.json": (len(self.payload), digest(self.payload))}))
+        self.enterContext(patch.object(teacher, "configure_private_runtime"))
+
+    def prepare(self):
+        def config_download(model_id, revision, name, size, sha, stream):
+            self.assertEqual((model_id, revision, name), (teacher.CONFIG_MODEL_ID, teacher.CONFIG_REVISION, "config.json"))
+            stream.write(self.payload)
+        admit = Mock()
+        with patch.object(teacher, "_download", side_effect=config_download):
+            result = teacher.prepare_reference(root=self.root, admit_download=admit)
+        reserved, = admit.call_args.args
+        self.assertGreaterEqual(reserved, len(self.payload))
+        self.assertLess(reserved, 1_000_000)
+        return result
+
+    def test_only_metadata_goes_to_disk_and_is_reusable_offline(self):
+        receipt = self.prepare()
+        self.assertEqual(teacher.missing_download_bytes(self.root), 0)
+        offline = Mock(side_effect=AssertionError)
+        with patch.object(teacher, "_download", offline):
+            self.assertEqual(teacher.prepare_reference(root=self.root, download=False, admit_download=offline), receipt)
+        directory = teacher.verify_receipt(receipt, self.root)
+        self.assertEqual([p.name for p in directory.iterdir()], ["config.json"])
+        with self.assertRaises(ValueError):
+            teacher.verify_receipt({**receipt, "gguf_bytes": 1}, self.root)
+        (directory / "config.json").write_bytes(b"x" * len(self.payload))
+        with self.assertRaises(ValueError):
+            teacher.missing_download_bytes(self.root)
+
+    def test_disk_guard_and_abort_before_installing_metadata(self):
+        with patch.object(teacher, "_download") as download, self.assertRaisesRegex(RuntimeError, "budget"):
+            teacher.prepare_reference(root=self.root, admit_download=Mock(side_effect=RuntimeError("budget")))
+        download.assert_not_called()
+        def reject(*args):
+            args[-1].write(b"partial")
+            raise OSError("network")
+        with patch.object(teacher, "_download", side_effect=reject), self.assertRaises(OSError):
+            teacher.prepare_reference(root=self.root, admit_download=Mock())
+        self.assertFalse(any((self.root / teacher.CACHE_ROOT).iterdir()))
+        with self.assertRaisesRegex(RuntimeError, "offline"):
+            teacher.prepare_reference(root=self.root, download=False, admit_download=Mock())
+
+    def test_snapshot_rejects_unpinned_template_overrides(self):
+        receipt = self.prepare()
+        file = self.root / teacher.CACHE_ROOT / "chat_template.jinja"
+        file.write_text("changed")
+        with self.assertRaisesRegex(ValueError, "Unpinned"):
+            teacher.verify_receipt(receipt, self.root)
+
+    def test_snapshot_symlink_fails_without_reading_referent(self):
+        directory = teacher.private_directory(self.root, teacher.CACHE_ROOT)
+        (directory / "config.json").symlink_to(self.root / "no-such-file")
+        with self.assertRaises(ValueError):
+            teacher.missing_download_bytes(self.root)
+
+    @unittest.skipUnless(hasattr(os, "memfd_create"), "Linux sealed memfd integration")
+    def test_one_sealed_gguf_descriptor_can_be_read_by_every_worker(self):
+        data = b"GGUF fixture, no executable tensors"
+        self.enterContext(patch.object(teacher, "MODEL_FILE_BYTES", len(data)))
+        self.enterContext(patch.object(teacher, "WEIGHTS_SHA256", digest(data)))
+        receipt = self.prepare()
+        with patch.object(teacher, "_download", side_effect=lambda *args: args[-1].write(data)) as get:
+            with teacher.open_weights(receipt, root=self.root) as fd:
+                self.assertEqual(teacher._weight_path(fd).read_bytes(), data)
+                with self.assertRaises(OSError):
+                    os.write(fd, b"x")
+                inherited = os.dup(fd)
+                try:
+                    self.assertEqual(teacher._weight_path(inherited).read_bytes(), data)
+                finally:
+                    os.close(inherited)
+            get.assert_called_once()
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+        self.assertFalse(list(self.root.rglob("*.gguf")))
+
+    def test_model_and_config_pins(self):
+        self.assertEqual(teacher.MODEL_FILE_BYTES, 1886997600)
+        self.assertEqual(teacher.GGUF_FILE, "Qwen3-4B-Instruct-2507-Q3_K_S.gguf")
+        self.assertLess(teacher.CONFIG_FILE_BYTES, 20_000_000)
+        self.assertEqual(len(teacher.WEIGHTS_SHA256), 64)
+
+
+class DownloadTests(unittest.TestCase):
+    def stream(self, data, size, sha, *, length=None, status=200):
+        response = BytesIO(data)
+        response.headers = {} if length is None else {"Content-Length": str(length)}
+        response.status = status
+        output = BytesIO()
+        with patch.object(teacher, "build_opener") as build:
+            build.return_value.open.return_value = response
+            teacher._download("example/repo", "pinned", "fixture", size, sha, output)
+            req = build.return_value.open.call_args.args[0]
+            self.assertNotIn("Authorization", req.headers)
+        return output.getvalue()
+
+    def test_hash_size_and_status(self):
+        data = b"file-data"
+        sha = digest(data)
+        self.assertEqual(self.stream(data, len(data), sha), data)
+        for actual, size, mismatched_digest in [(data, 3, sha), (data[:4], len(data), sha),
+                                                (data, len(data), "a" * 64)]:
+            with self.subTest(actual=actual, size=size), self.assertRaises(ValueError):
+                self.stream(actual, size, mismatched_digest)
+        with self.assertRaises(ValueError):
+            self.stream(data, len(data), sha, length=100)
+        with self.assertRaises(ValueError):
+            self.stream(data, len(data), sha, status=206)
+
+    def test_official_https_redirects_only(self):
+        handler = teacher._HTTPSRedirect()
+        req = Request("https://huggingface.co/example")
+        official = "https://cas-bridge.xethub.hf.co/weights?sig=example"
+        self.assertEqual(handler.redirect_request(req, None, 302, "", {}, official).full_url, official)
+        for url in ["http://hf.co/path", "https://hf.co.fake.example/path", "https://user@hf.co/path",
+                    "https://hf.co:2000/path"]:
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                handler.redirect_request(req, None, 302, "", {}, url)
+
+
+class Tokenizer:
+    def __init__(self):
+        self.input_count = 45
+
+    def __len__(self):
+        return 151700
+
+    def __call__(self, rendered, *, add_special_tokens, truncation):
+        assert rendered == "rendered" and not (add_special_tokens or truncation)
+        return {"input_ids": [2] * self.input_count}
+
+    def decode(self, tokens, **kwargs):
+        pieces = {3: '<tool_call>{"name":"repeat_answer","arguments":{"target":"t1.c1"}}</tool_call>',
+                  4: "invalid", teacher.VOCAB_SIZE - 1: "", 151645: "<|im_end|>", 151643: "<|endoftext|>"}
+        return "".join(pieces[i] for i in tokens)
+
+
+class ReplayTests(unittest.TestCase):
+    def setUp(self):
+        self.tokenizer = Tokenizer()
+        self.prompt = "frozen prompt"
+        self.enterContext(patch.object(qwen_transport, "render_prompt", return_value="rendered"))
+
+    def record(self, tokens, finish="eos"):
+        eos = tokens[-1] if finish == "eos" else None
+        row = {"provider": "qwen3-4b-hermes", "model_id": teacher.MODEL_ID, "revision": teacher.REVISION,
+               "reference_fingerprint": teacher.expected_receipt()["fingerprint"],
+               "transport_revision": qwen_transport.REVISION,
+               "raw_text": self.tokenizer.decode(tokens), "raw_token_ids": tokens,
+               "input_tokens": self.tokenizer.input_count, "generated_tokens": len(tokens),
+               "max_new_tokens": teacher.RECIPE["max_new_tokens"], "finish_reason": finish,
+               "eos_token_id": eos, "eos_token_text": self.tokenizer.decode([eos]) if eos else None,
+               "input_sha256": digest(self.prompt.encode()), "rendered_prompt_sha256": digest(b"rendered"),
+               "seconds": .1, "peak_allocated_bytes": 100}
+        return {**row, **qwen_transport.convert_generation(row)}
+
+    def replay(self, row):
+        teacher.verify_generation(row, prompt=self.prompt, tokenizer=self.tokenizer)
+
+    def test_correct_incorrect_and_budget_limited_generations_round_trip(self):
+        for row in [self.record([3, 151645]), self.record([4, 151643]), self.record([teacher.VOCAB_SIZE - 1, 151645]),
+                    self.record([4] * teacher.RECIPE["max_new_tokens"], finish="length")]:
+            self.replay(row)
+
+    def test_refuses_stale_receipt_invalid_tokens_and_tampered_conversions(self):
+        row = self.record([3, 151645])
+        for key, value in [("finish_reason", "length"), ("rendered_prompt_sha256", "0" * 64),
+                           ("reference_fingerprint", "0" * 64), ("raw_text", "altered"),
+                           ("native_text", "altered"), ("raw_token_ids", [True, 151645]),
+                           ("raw_token_ids", [151645, 4, 151645]), ("raw_token_ids", [3]),
+                           ("raw_token_ids", [teacher.VOCAB_SIZE, 151645]), ("generated_tokens", True),
+                           ("revision", "legacy"), ("error", "context_overflow"), ("seconds", float("nan"))]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.replay({**row, key: value})
+
+    def test_context_limit_is_strict_and_reverified_without_cuda(self):
+        self.tokenizer.input_count = teacher.RECIPE["context_tokens"] - teacher.RECIPE["max_new_tokens"]
+        self.assertEqual(teacher.preflight_prompt(self.prompt, self.tokenizer), self.tokenizer.input_count)
+        self.tokenizer.input_count += 1
+        with self.assertRaises(teacher.reference_model.ReferenceContextOverflow) as error:
+            teacher.preflight_prompt(self.prompt, self.tokenizer)
+        row = teacher.overflow_record(self.prompt, self.tokenizer, error.exception)
+        self.assertEqual(row["error"], "context_overflow")
+        self.replay(row)
+        for key, value in [("input_tokens", 45), ("native_text", "fake call"), ("raw_token_ids", [0]),
+                           ("max_new_tokens", 1024), ("rendered_prompt_sha256", "")]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.replay({**row, key: value})
+        self.tokenizer.input_count = 1
+        with self.assertRaises(ValueError):
+            teacher.overflow_record(self.prompt, self.tokenizer, error.exception)
+        with self.assertRaises(ValueError):
+            self.replay(row)

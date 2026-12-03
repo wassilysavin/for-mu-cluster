@@ -1,54 +1,19 @@
 """Replay the three saved scenario runs on CPU and inspect the first nonpassing turns."""
 
 import argparse
-from hashlib import sha256
-import json
 import sys
 
 import scenario_compare as sc
-from evaluation.schema import canonical
 from . import scenario_coverage, scenario_failures
+from .paired_teacher_cases import replay_cases
 from .student_evidence import read, verify
 
 
 def replay_shard(panel, planned, path, worker, coverage, *, receipt=None):
-    core = sc.api()
-    harness = sc.scenario_dev.make_harness(core)
-    sessions = {}
-    checksum = sha256()
-    with path.open("rb") as stream:
-        for row in planned:
-            case = row["case_id"]
-            line = stream.readline()
-            if not line.endswith(b"\n"):
-                raise ValueError(f"{path.name}: incomplete record for {case}")
-            checksum.update(line)
-            saved = json.loads(line)
-            gen = saved["generation"]
-            if saved["case_id"] != case or gen["diagnostic_worker_sha256"] != worker:
-                raise ValueError(f"{path.name}: unexpected case or worker at {case}")
-            error = gen.get("error")
-            if error not in (None, "context_overflow"):
-                raise ValueError(f"{case}: infrastructure failure {error}")
-            dialogue = row.get("dialogue_id")
-            before = sessions.get(dialogue)
-            if before is None:
-                before = harness.initial(panel.registry, row)
-            resolved = harness.resolve(row, before)
-            prompt = sc.renderPrompt(panel.registry, core, before, resolved["question"])
-            full = sc.full_observation(panel, harness, row, before, resolved, prompt, gen)
-            if (error is None or "input_sha256" in gen) and gen.get("input_sha256") != full["prompt_sha256"]:
-                raise ValueError(f"{case}: saved model input differs from replay")
-            if canonical(sc.compactObservation(full)) != canonical(saved):
-                raise ValueError(f"{case}: saved answer, state or score differs from replay")
-            if dialogue:
-                sessions[dialogue] = full["after"]
-            missing = coverage[dialogue]["missing_functions"] if dialogue else ()
-            yield scenario_failures.turn_record(row, full, missing)
-        if stream.read(1):
-            raise ValueError(f"{path.name}: extra records after the planned shard")
-        if receipt is not None and (stream.tell() != receipt["bytes"] or checksum.hexdigest() != receipt["sha256"]):
-            raise ValueError(f"{path.name}: replayed shard differs from its completed receipt")
+    for case in replay_cases(panel, planned, path, worker, receipt=receipt):
+        dialogue = case.row.get("dialogue_id")
+        missing = coverage[dialogue]["missing_functions"] if dialogue else ()
+        yield scenario_failures.turn_record(case.row, case.student, missing)
 
 
 def check_totals(report, result):

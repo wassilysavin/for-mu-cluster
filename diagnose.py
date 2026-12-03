@@ -104,11 +104,11 @@ def inventory(path):
 class DiskBudget:
     """Serialize diagnostic writes and charge cache growth without deletion credits."""
 
-    def __init__(self, output, *, create=False):
+    def __init__(self, output, *, create=False, cache_roots=None):
         self.output = history.contained(output, ROOT)
         self.path = self.output / 'disk-budget.json'
         self.lock = history.contained(self.output / '.disk-budget.lock', ROOT)
-        self.cache_roots = tuple(reference_model.CACHE_ROOTS)
+        self.cache_roots = tuple(reference_model.CACHE_ROOTS if cache_roots is None else cache_roots)
         policy = {'limit_bytes': DISK_LIMIT, 'reserve_bytes': RESERVE,
                   'auxiliary_allowance_bytes': AUXILIARY_ALLOWANCE,
                   'cache_roots': list(self.cache_roots)}

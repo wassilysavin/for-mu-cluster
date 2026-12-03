@@ -19,6 +19,20 @@ For the Qwen diagnostic or its CPU regression suite, also install the three refe
 
 A full Git checkout retains the historical source blobs used to authenticate older receipts. The [original experiment implementation](https://github.com/wassilysavin/for-mu-cluster/tree/013f8878f9658229f1c65d72af2a314db7631b7b) remains available for resuming a run created with that implementation.
 
+## Paired teacher comparison
+
+After the scenario curriculum has completed, run this command in the project checkout on the four allocated V100s.
+
+```sh
+./cluster git pull --ff-only && ./cluster python -u paired_teacher.py --gpus 4
+```
+
+The runner authenticates the completed scenario result and replays the saved FunctionGemma `new` answers on CPU. For each of 3,712 decisions it gives Qwen the same question, the complete 97-function contract and the history visible to the student at that turn, including earlier student errors. Qwen uses its own chat template and Hermes output syntax. Both answers are executed from the same before-state and graded for the delivered answer and resulting state. The 1,024 preselected dialogue turns provide the primary comparison. The other supported turns and 128 outside-scope controls remain in the report. Independent conversations with Qwen would require a separate evaluation.
+
+The command uses the project's existing reference environment. Each GPU loads one FP16 inference replica from the pinned Q3_K_S weights of Qwen3-4B-Instruct-2507. The coordinator streams one verified 1.89 GB GGUF into shared anonymous Linux memory. It caches 15.9 MB of tokenizer and configuration files in the checkout. The disk guard counts the existing reference cache, the new cache and the diagnostic outputs, and reserves 512 MiB of free space. A restart downloads the weights again if additional answers are needed.
+
+The shared lease covers all four workers. Each worker saves every answer before processing the next one. After interruption repeat the command on the same revision. The short report counts wins, regressions, critical flags, disputed grades and differences in functions, arguments and history references. The full report is `runs/paired-teacher-qwen4b-v1/result.json`. To verify and print a completed report on CPU, use `./cluster python paired_teacher.py --report`. The comparison measures this particular quantized teacher on saved student trajectories and uses zero training updates.
+
 ## Scenario curriculum
 
 Use the `cluster-python` checkout with the completed weekly comparison and its two saved checkpoints. From an existing tmux session on the allocated four V100s, run
