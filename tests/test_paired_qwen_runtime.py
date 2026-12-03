@@ -1,8 +1,13 @@
+import ctypes
+import errno
 import hashlib
 from io import BytesIO
 import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from urllib.request import Request
@@ -76,7 +81,7 @@ class ArtifactTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             teacher.missing_download_bytes(self.root)
 
-    @unittest.skipUnless(hasattr(os, "memfd_create"), "Linux sealed memfd integration")
+    @unittest.skipUnless(sys.platform == "linux", "Linux sealed memfd integration")
     def test_one_sealed_gguf_descriptor_can_be_read_by_every_worker(self):
         data = b"GGUF fixture, no executable tensors"
         self.enterContext(patch.object(teacher, "MODEL_FILE_BYTES", len(data)))
@@ -87,21 +92,106 @@ class ArtifactTests(unittest.TestCase):
                 self.assertEqual(teacher._weight_path(fd).read_bytes(), data)
                 with self.assertRaises(OSError):
                     os.write(fd, b"x")
-                inherited = os.dup(fd)
-                try:
-                    self.assertEqual(teacher._weight_path(inherited).read_bytes(), data)
-                finally:
-                    os.close(inherited)
+                script = ("import sys; from diagnostics.paired_qwen_runtime import _descriptor_path; "
+                          "sys.stdout.buffer.write(_descriptor_path(int(sys.argv[1])).read_bytes())")
+                for _ in range(4):
+                    contents = subprocess.check_output([sys.executable, "-B", "-c", script, str(fd)],
+                                                       cwd=teacher.ROOT, pass_fds=(fd,))
+                    self.assertEqual(contents, data)
             get.assert_called_once()
             with self.assertRaises(OSError):
                 os.fstat(fd)
         self.assertFalse(list(self.root.rglob("*.gguf")))
+
+    def test_denied_seals_stop_before_download_and_close_probe(self):
+        receipt = self.prepare()
+        fd = os.open(self.root / "probe", os.O_CREAT | os.O_RDWR, 0o600)
+        refused = PermissionError(errno.EPERM, "seal policy")
+        with (patch.object(teacher, "_create_memfd", return_value=fd),
+              patch.object(teacher.fcntl, "fcntl", side_effect=refused),
+              patch.object(teacher, "_download") as download,
+              self.assertRaisesRegex(RuntimeError, "Sealing.*seal policy")):
+            with teacher.open_weights(receipt, root=self.root):
+                self.fail("Weights became available")
+        download.assert_not_called()
+        with self.assertRaises(OSError):
+            os.fstat(fd)
 
     def test_model_and_config_pins(self):
         self.assertEqual(teacher.MODEL_FILE_BYTES, 1886997600)
         self.assertEqual(teacher.GGUF_FILE, "Qwen3-4B-Instruct-2507-Q3_K_S.gguf")
         self.assertLess(teacher.CONFIG_FILE_BYTES, 20_000_000)
         self.assertEqual(len(teacher.WEIGHTS_SHA256), 64)
+
+
+class MemfdTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(sys, "platform", "linux"))
+
+    def test_missing_python_binding_uses_libc_and_preserves_kernel_errno(self):
+        create = Mock(return_value=117)
+        libc = SimpleNamespace(memfd_create=create, syscall=Mock())
+        with (patch.object(os, "memfd_create", None, create=True),
+              patch.object(ctypes, "CDLL", return_value=libc)):
+            self.assertEqual(teacher._create_memfd("probe"), 117)
+            create.assert_called_once_with(b"probe", 3)
+            self.assertEqual(create.argtypes, (ctypes.c_char_p, ctypes.c_uint))
+            create.return_value = -1
+            with patch.object(ctypes, "get_errno", return_value=errno.EPERM), self.assertRaises(OSError) as exc:
+                teacher._create_memfd("probe")
+            self.assertEqual(exc.exception.errno, errno.EPERM)
+            libc.syscall.assert_not_called()
+
+    def test_denied_python_call_does_not_retry_other_interfaces(self):
+        denied = PermissionError(errno.EPERM, "blocked by kernel")
+        with (patch.object(os, "memfd_create", side_effect=denied, create=True),
+              patch.object(ctypes, "CDLL") as libc, self.assertRaisesRegex(RuntimeError, "blocked by kernel")):
+            teacher._create_memfd("probe")
+        libc.assert_not_called()
+
+    def test_syscall_fallback_is_specific_to_linux_x86_64(self):
+        syscall = Mock(return_value=117)
+        with (patch.object(os, "memfd_create", None, create=True),
+              patch.object(ctypes, "CDLL", return_value=SimpleNamespace(syscall=syscall)),
+              patch.object(os, "uname", return_value=SimpleNamespace(machine="x86_64"))):
+            self.assertEqual(teacher._create_memfd("probe"), 117)
+            number, name, flags = syscall.call_args.args
+            self.assertEqual((number, name.value, flags.value), (319, b"probe", 3))
+            with patch.object(os, "uname", return_value=SimpleNamespace(machine="aarch64")):
+                with self.assertRaisesRegex(RuntimeError, "both lack memfd_create"):
+                    teacher._create_memfd("probe")
+            with patch.object(ctypes, "sizeof", return_value=4), self.assertRaisesRegex(RuntimeError, "both lack"):
+                teacher._create_memfd("probe")
+            syscall.assert_called_once()
+
+    def test_descriptor_path_uses_readable_alias_with_identical_inode(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = root / "fds"
+            directory.mkdir()
+            with (root / "held").open("w+b") as stream:
+                fd = stream.fileno()
+                path = directory / str(fd)
+                path.write_bytes(b"other inode")
+                with patch.object(teacher, "_FD_DIRS", [root / "absent", directory]):
+                    with self.assertRaisesRegex(RuntimeError, "different file"):
+                        teacher._descriptor_path(fd)
+                    path.unlink()
+                    path.symlink_to(stream.name)
+                    self.assertEqual(teacher._descriptor_path(fd), path)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux sealed memfd integration")
+    def test_linux_seal_and_reopen_without_python_binding(self):
+        with patch.object(os, "memfd_create", None, create=True):
+            teacher.check_weight_storage()
+
+    @unittest.skipUnless(sys.platform == "linux" and os.uname().machine == "x86_64" and
+                         ctypes.sizeof(ctypes.c_void_p) == 8, "Linux x86_64 syscall integration")
+    def test_linux_seal_and_reopen_without_python_or_libc_wrapper(self):
+        libc = ctypes.CDLL(None, use_errno=True)
+        with (patch.object(os, "memfd_create", None, create=True),
+              patch.object(ctypes, "CDLL", return_value=SimpleNamespace(syscall=libc.syscall))):
+            teacher.check_weight_storage()
 
 
 class DownloadTests(unittest.TestCase):

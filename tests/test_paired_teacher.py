@@ -1,4 +1,6 @@
 import json
+from copy import deepcopy
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -9,6 +11,7 @@ import paired_teacher as pair
 import qwen_transport
 from diagnostics.paired_teacher_cases import PairedCase
 from private_runtime import private_directory
+from source_provenance import archived_record
 
 
 class FixtureTokenizer:
@@ -132,6 +135,83 @@ class PairedTeacherIntegration(unittest.TestCase):
               patch.object(pair.run, "four_gpu_identity", side_effect=self.fail)):
             pair.execute()
             collect.assert_called_once_with(manifest, self.panel)
+
+    def published_manifest(self):
+        recipe = pair.protocol(self.full, self.source)
+        old_recipe = {**recipe, "files": [
+            archived_record(pair.ROOT, pair.FIRST_COMMIT, row["path"])
+            if row["path"] in ("paired_teacher.py", "diagnostics/paired_qwen_runtime.py") else row
+            for row in recipe["files"]
+        ]}
+        impl = {"git_commit": pair.FIRST_COMMIT, "dirty": False,
+                "files": [row for row in old_recipe["files"] if row["path"] == "paired_teacher.py"]}
+        previous = {"protocol": old_recipe, "hardware": {"devices": [0, 1, 2, 3]},
+                    "dependencies": {"gguf": "0.17.1"}, "implementation": impl}
+        pair.diagnose.immutable(self.out / "experiment.json", previous)
+        return recipe, previous
+
+    def test_published_startup_failure_forks_only_its_manifest(self):
+        recipe, previous = self.published_manifest()
+        original_path = self.out / "experiment.json"
+        original_bytes = original_path.read_bytes()
+        journal, _ = pair.shard_paths(2)
+        journal.touch()
+        with patch.object(pair.teacher, "check_weight_storage") as check:
+            current = pair.select_manifest(recipe, completed=False)
+            self.assertEqual(current["original_manifest_sha256"], pair.digest(previous))
+            self.assertEqual(current["protocol"], recipe)
+            self.assertEqual(pair.diagnose.read(self.out / pair.MEMFD_MANIFEST), current)
+            journal.write_bytes(b'{"new_revision":true}\n')
+            self.assertEqual(pair.select_manifest(recipe, completed=False), current)
+            check.assert_called_once_with()
+        self.assertEqual(original_path.read_bytes(), original_bytes)
+
+    def test_preexisting_teacher_answers_are_verified_or_left_to_original_revision(self):
+        recipe, previous = self.published_manifest()
+        for evidence in pair.shard_paths(3):
+            with self.subTest(path=evidence.name):
+                evidence.write_bytes(b"partial")
+                with self.assertRaisesRegex(ValueError, "already has evidence"):
+                    pair.select_manifest(recipe, completed=False)
+                self.assertEqual(evidence.read_bytes(), b"partial")
+                evidence.unlink()
+        with patch.object(pair.teacher, "check_weight_storage", side_effect=self.fail):
+            self.assertEqual(pair.select_manifest(recipe, completed=True), previous)
+        self.assertFalse((self.out / pair.MEMFD_MANIFEST).exists())
+        changed = deepcopy(recipe)
+        changed["source"] = {"other": True}
+        with self.assertRaisesRegex(ValueError, "inputs or implementation changed"):
+            pair.select_manifest(changed, completed=False)
+
+    def test_storage_failure_leaves_manifest_unpublished(self):
+        recipe = {"source": self.source}
+        with patch.object(pair.teacher, "check_weight_storage", side_effect=RuntimeError("storage unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "storage unavailable"):
+                pair.select_manifest(recipe, completed=False)
+            self.assertFalse((self.out / "experiment.json").exists())
+            recipe, _ = self.published_manifest()
+            with self.assertRaisesRegex(RuntimeError, "storage unavailable"):
+                pair.select_manifest(recipe, completed=False)
+            self.assertFalse((self.out / pair.MEMFD_MANIFEST).exists())
+
+    def test_eta_on_resume_uses_only_intervals_between_newly_saved_answers(self):
+        rows = [dict(self.cases[0].row, case_id=str(index)) for index in range(75)]
+        panel = SimpleNamespace(plan=rows)
+        cases = [SimpleNamespace(row=row, prompt="fixture") for row in rows]
+        path = self.out / "eta.jsonl"
+        def compact(panel, harness, case, generation, tokenizer, binding):
+            return {"case_id": case.row["case_id"], "generation": generation, "binding": binding}
+        with path.open("w") as stream:
+            for case in cases[:25]:
+                stream.write(json.dumps(compact(None, None, case, {}, None, "bound")) + "\n")
+        output = StringIO()
+        with (patch.object(pair.cases, "iter_shard", return_value=iter(cases)),
+              patch.object(pair.scenario, "shardOf", return_value=0),
+              patch.object(pair, "score_case", side_effect=compact),
+              patch.object(pair, "monotonic", side_effect=[1000., 1000. + 24 * 72, 1000. + 49 * 72]),
+              patch("sys.stdout", output)):
+            pair.evaluate_shard(panel, {}, 0, path, None, lambda prompt: {}, "bound")
+        self.assertIn("DEV 50/75 (~0.5 h left on this GPU)", output.getvalue())
 
 
 if __name__ == "__main__":

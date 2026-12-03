@@ -31,6 +31,8 @@ The runner authenticates the completed scenario result and replays the saved Fun
 
 The command uses the project's existing reference environment. Each GPU loads one FP16 inference replica from the pinned Q3_K_S weights of Qwen3-4B-Instruct-2507. The coordinator streams one verified 1.89 GB GGUF into shared anonymous Linux memory. It caches 15.9 MB of tokenizer and configuration files in the checkout. The disk guard counts the existing reference cache, the new cache and the diagnostic outputs, and reserves 512 MiB of free space. A restart downloads the weights again if additional answers are needed.
 
+If the first version stopped during memory setup before generating any answers, pull the update and repeat the same command. It keeps the original manifest and tests that the Linux kernel can create, seal and reopen a four-byte memory file before downloading weights. After each worker saves 25 new answers it estimates its remaining time from its own measured speed. The slowest worker determines when generation finishes.
+
 The shared lease covers all four workers. Each worker saves every answer before processing the next one. After interruption repeat the command on the same revision. The short report counts wins, regressions, critical flags, disputed grades and differences in functions, arguments and history references. The full report is `runs/paired-teacher-qwen4b-v1/result.json`. To verify and print a completed report on CPU, use `./cluster python paired_teacher.py --report`. The comparison measures this particular quantized teacher on saved student trajectories and uses zero training updates.
 
 ## Scenario curriculum

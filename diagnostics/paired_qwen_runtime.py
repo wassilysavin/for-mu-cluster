@@ -1,6 +1,7 @@
 """Pinned Qwen3-4B teacher: small metadata on disk and one shared, sealed GGUF in RAM."""
 
 from contextlib import contextmanager
+import ctypes
 import fcntl
 import gc
 import hashlib
@@ -10,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import stat
+import sys
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -159,33 +161,101 @@ def prepare_reference(*, root=ROOT, admit_download, download=True):
     return receipt
 
 
-def _seals():
-    if not hasattr(os, "memfd_create") or not Path("/proc/self/fd").is_dir():
-        raise RuntimeError("The four-GPU teacher requires Linux with /proc and sealable memfd support")
-    return fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+# Linux UAPI values also cover Python builds compiled against older system headers.
+_MEMFD_FLAGS = getattr(os, "MFD_CLOEXEC", 1) | getattr(os, "MFD_ALLOW_SEALING", 2)
+_ADD_SEALS = getattr(fcntl, "F_ADD_SEALS", 1033)
+_GET_SEALS = getattr(fcntl, "F_GET_SEALS", 1034)
+_ALL_SEALS = 0x0F  # F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE
+_FD_DIRS = (Path("/proc/self/fd"), Path("/dev/fd"))
+
+
+def _create_memfd(name):
+    if sys.platform != "linux":
+        raise RuntimeError(f"The teacher's anonymous memory file requires Linux; detected {sys.platform}")
+    native = getattr(os, "memfd_create", None)
+    if native is not None:
+        try:
+            return native(name, _MEMFD_FLAGS)
+        except OSError as error:
+            raise RuntimeError(f"os.memfd_create failed: {error}") from error
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    create = getattr(libc, "memfd_create", None)
+    if create is not None:
+        create.argtypes = (ctypes.c_char_p, ctypes.c_uint)
+        create.restype = ctypes.c_int
+        fd = create(name.encode(), _MEMFD_FLAGS)
+    elif os.uname().machine == "x86_64" and ctypes.sizeof(ctypes.c_void_p) == 8:
+        syscall = libc.syscall
+        syscall.argtypes = (ctypes.c_long,)
+        syscall.restype = ctypes.c_long
+        # __NR_memfd_create in Linux arch/x86/entry/syscalls/syscall_64.tbl.
+        fd = syscall(319, ctypes.c_char_p(name.encode()), ctypes.c_uint(_MEMFD_FLAGS))
+    else:
+        raise RuntimeError(f"Python and libc both lack memfd_create on {os.uname().machine}")
+    if fd < 0:
+        number = ctypes.get_errno()
+        raise OSError(number, f"Linux memfd_create failed: {os.strerror(number)}")
+    return fd
+
+
+def _descriptor_path(fd):
+    held = os.fstat(fd)
+    failures = []
+    for directory in _FD_DIRS:
+        path = directory / str(fd)
+        try:
+            with path.open("rb") as stream:
+                if os.path.samestat(held, os.fstat(stream.fileno())) and stream.tell() == 0:
+                    return path
+            failures.append(f"{path}: different file or unexpected read offset")
+        except OSError as error:
+            failures.append(str(error))
+    raise RuntimeError("Cannot reopen the anonymous weights descriptor: " + "; ".join(failures))
+
+
+def _seal(fd):
+    try:
+        fcntl.fcntl(fd, _ADD_SEALS, _ALL_SEALS)
+        applied = fcntl.fcntl(fd, _GET_SEALS)
+    except OSError as error:
+        raise RuntimeError(f"Sealing the teacher's anonymous memory file failed: {error}") from error
+    if applied & _ALL_SEALS != _ALL_SEALS:
+        raise RuntimeError("Kernel did not apply all four required seals to the teacher's memory file")
+
+
+def check_weight_storage():
+    """Exercise Linux storage and loader-path permissions before downloading model weights."""
+    fd = _create_memfd("paired-teacher-probe")
+    try:
+        os.write(fd, b"GGUF")
+        _seal(fd)
+        if _descriptor_path(fd).read_bytes() != b"GGUF":
+            raise RuntimeError("Could not read back the sealed teacher memory probe")
+    finally:
+        os.close(fd)
 
 
 @contextmanager
 def open_weights(receipt, *, root=ROOT):
     """Stream the pinned GGUF once and inherit this descriptor in every worker."""
     verify_receipt(receipt, root)
-    seals = _seals()
-    fd = os.memfd_create(GGUF_FILE, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    check_weight_storage()
+    fd = _create_memfd(GGUF_FILE)
     try:
         with os.fdopen(os.dup(fd), "wb") as stream:
             _download(MODEL_ID, REVISION, GGUF_FILE, MODEL_FILE_BYTES, WEIGHTS_SHA256, stream)
-        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, seals)
+        _seal(fd)
         yield fd
     finally:
         os.close(fd)
 
 
 def _weight_path(fd):
-    seals = _seals()
     info = os.fstat(fd)
-    path = Path("/proc/self/fd") / str(fd)
+    path = _descriptor_path(fd)
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 0 or info.st_size != MODEL_FILE_BYTES
-            or fcntl.fcntl(fd, fcntl.F_GET_SEALS) & seals != seals
+            or fcntl.fcntl(fd, _GET_SEALS) & _ALL_SEALS != _ALL_SEALS
             or reference_model.sha256_file(path) != WEIGHTS_SHA256):
         raise ValueError("Teacher weight descriptor does not match the sealed GGUF")
     return path

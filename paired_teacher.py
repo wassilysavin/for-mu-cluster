@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 from threading import Thread
-from time import sleep
+from time import monotonic, sleep
 
 import diagnose
 import ledger
@@ -27,6 +27,10 @@ from qualify_reference import writable_file
 NAME = "paired-teacher-qwen4b-v1"
 RUNS = ROOT / "runs"
 OUTPUT = RUNS / NAME
+FIRST_COMMIT = "18babcf25537685d9a0808a384cc1d6dfc16efa3"
+# Digest of the sorted protocol source records in the first published comparison.
+FIRST_FILES_SHA256 = "ec94b79916aba7acc4da1a1a3d8acaf5e617bccafc3e2c87b3abb6e46814d14d"
+MEMFD_MANIFEST = "experiment-memfd.json"
 FILES = ("paired_teacher.py", "diagnostics/paired_teacher_cases.py", "diagnostics/paired_teacher_report.py",
          "diagnostics/paired_qwen_runtime.py", "diagnostics/inspect_qwen_failures.py",
          "diagnostics/student_errors.py", "diagnostics/qwen_case_details.py", "qualify_reference.py",
@@ -78,6 +82,7 @@ def evaluate_shard(panel, source, gpu, path, tokenizer, generate, binding):
     harness = scenario.scenario_dev.make_harness(scenario.api())
     print(f"[Qwen GPU {gpu}] {len(saved)}/{planned} saved", flush=True)
     count = 0
+    first_saved_at = None
     with path.open("ab") as journal:
         for index, case in enumerate(cases.iter_shard(panel, source, gpu)):
             previous = saved[index] if index < len(saved) else None
@@ -90,8 +95,16 @@ def evaluate_shard(panel, source, gpu, path, tokenizer, generate, binding):
             row = score_case(panel, harness, case, raw, tokenizer, binding)
             if previous is None:
                 diagnose.append_observation(journal, row)
-                if index == len(saved) or (index + 1) % 25 == 0:
-                    print(f"[Qwen GPU {gpu}] DEV {index + 1}/{planned}", flush=True)
+                new_count = index + 1 - len(saved)
+                if new_count == 1:
+                    first_saved_at = monotonic()
+                if new_count == 1 or new_count % 25 == 0 or index + 1 == planned:
+                    eta = ""
+                    if new_count >= 25:
+                        seconds_per_case = (monotonic() - first_saved_at) / (new_count - 1)
+                        hours = (planned - index - 1) * seconds_per_case / 3600
+                        eta = f" (~{hours:.1f} h left on this GPU)"
+                    print(f"[Qwen GPU {gpu}] DEV {index + 1}/{planned}{eta}", flush=True)
             else:
                 require(row == previous, f"Saved teacher answer no longer replays at {row['case_id']}")
             count += 1
@@ -101,6 +114,49 @@ def evaluate_shard(panel, source, gpu, path, tokenizer, generate, binding):
 
 def shard_paths(gpu):
     return tuple(writable_file(OUTPUT / f"gpu-{gpu}.{ext}") for ext in ("jsonl", "json"))
+
+
+def select_manifest(recipe, completed):
+    original = writable_file(OUTPUT / "experiment.json")
+    revision = writable_file(OUTPUT / MEMFD_MANIFEST)
+    if not original.exists():
+        require(not revision.exists() and not completed, "Missing original teacher manifest")
+        teacher.check_weight_storage()
+        manifest = {"protocol": recipe, "hardware": run.four_gpu_identity(),
+                    "dependencies": teacher.check_dependencies(),
+                    "implementation": ledger.code_record(ROOT, ["paired_teacher.py"])}
+        return diagnose.immutable(original, manifest)
+
+    saved = diagnose.read(original)
+    if saved["protocol"] == recipe:
+        require(not revision.exists(), "Unexpected teacher recovery manifest")
+        return saved
+    old_files = saved["protocol"].get("files", [])
+    require(saved.get("implementation", {}).get("git_commit") == FIRST_COMMIT
+            and digest(old_files) == FIRST_FILES_SHA256, "Unrecognized earlier teacher implementation")
+    archived = {r["path"]: r for r in old_files}
+    allowed = {"paired_teacher.py", "diagnostics/paired_qwen_runtime.py"}
+    prior_files = [archived[r["path"]] if r["path"] in allowed else r for r in recipe["files"]]
+    require(saved["implementation"].get("files") == [archived["paired_teacher.py"]]
+            and saved["protocol"] == {**recipe, "files": prior_files},
+            "Experiment inputs or implementation changed")
+    parent = digest(saved)
+    if revision.exists():
+        current = diagnose.read(revision)
+        require(current["protocol"] == recipe and current.get("original_manifest_sha256") == parent
+                and current["hardware"] == saved["hardware"] and current["dependencies"] == saved["dependencies"],
+                "Teacher recovery manifest changed")
+        return current
+    if completed:
+        return saved
+    for gpu in range(4):
+        journal, receipt = shard_paths(gpu)
+        require(not receipt.exists() and (not journal.exists() or journal.stat().st_size == 0),
+                "The earlier teacher run already has evidence; resume it with its original revision")
+    teacher.check_weight_storage()
+    current = {**saved, "original_manifest_sha256": parent, "protocol": recipe,
+               "implementation": ledger.code_record(ROOT, ["paired_teacher.py"])}
+    return diagnose.immutable(revision, current)
 
 
 def shard_binding(manifest, gpu):
@@ -123,7 +179,8 @@ def worker(args):
         os._exit(72)
     Thread(target=watch_parent, daemon=True).start()
     diagnose.ACTIVE_BUDGET = budget()
-    manifest = diagnose.read(OUTPUT / "experiment.json")
+    revised = writable_file(OUTPUT / MEMFD_MANIFEST)
+    manifest = diagnose.read(revised if revised.exists() else OUTPUT / "experiment.json")
     recipe = manifest["protocol"]
     panel = scenario.scenario_dev.load_panel()
     require(panel.bundleHash == recipe["source"]["bundle_sha256"], "Worker DEV changed")
@@ -218,16 +275,8 @@ def execute(report_only=False):
         private_directory(ROOT, OUTPUT.relative_to(ROOT))
         diagnose.ACTIVE_BUDGET = budget(create=True)
         try:
-            path = writable_file(OUTPUT / "experiment.json")
-            if path.exists():
-                manifest = diagnose.read(path)
-                require(manifest["protocol"] == recipe, "Experiment inputs or implementation changed")
-            else:
-                manifest = {"protocol": recipe, "hardware": run.four_gpu_identity(),
-                            "dependencies": teacher.check_dependencies(),
-                            "implementation": ledger.code_record(ROOT, ["paired_teacher.py"])}
-                diagnose.immutable(path, manifest)
             result_path = writable_file(OUTPUT / "result.json")
+            manifest = select_manifest(recipe, result_path.exists())
             if not result_path.exists():
                 missing, need_weights = [], False
                 for gpu in range(4):
@@ -242,6 +291,7 @@ def execute(report_only=False):
                         need_weights |= count < total
                 if missing:
                     if need_weights:
+                        teacher.check_weight_storage()
                         require(run.four_gpu_identity() == manifest["hardware"], "Four-GPU runtime changed")
                     def admit(size):
                         with diagnose.ACTIVE_BUDGET.writing(size):
