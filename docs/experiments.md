@@ -19,6 +19,22 @@ For the Qwen diagnostic or its CPU regression suite, also install the three refe
 
 A full Git checkout retains the historical source blobs used to authenticate older receipts. The [original experiment implementation](https://github.com/wassilysavin/for-mu-cluster/tree/013f8878f9658229f1c65d72af2a314db7631b7b) remains available for resuming a run created with that implementation.
 
+## Native plan choice
+
+Run this pilot from the completed scenario curriculum checkout on four allocated V100s.
+
+```sh
+./cluster git pull --ff-only && ./cluster python -u plan_choice.py
+```
+
+Three policies share the frozen FunctionGemma `new` weights. A generates the native answer greedily. B scores complete executable programs proposed from TRAIN, the function registry and the visible conversation. C also proposes ordered combinations of actions retrieved for clauses of the request. Each policy follows its own displayed replies across 12 open DEV dialogues (29 turns). Three pairs share a final question whose answer depends on the earlier exchanges.
+
+B and C each consider up to eight programs per turn. They retain a valid greedy program among their proposals and admit options in proposal order within a budget of 384 additional model forwards, including one prompt prefill. Each complete native token sequence receives its full log probability through the stop token. An empty scoring set falls back to greedy. The report counts exact allowed programs proposed, scored and selected, paired gains and losses of whole dialogues, critical flags and unresolved cases. This small panel diagnoses where the correct answer is lost. Independent release evaluation uses a separate panel.
+
+The runner authenticates the original scenario receipts and checks native greedy token parity on one archived decision per GPU before scoring. Each GPU prints an estimate of its remaining time after its first complete dialogue. Repeat the command on the same revision to resume saved arm/dialogue results. Use `./cluster python plan_choice.py --check` for the CPU oracle check and `./cluster python plan_choice.py --report` to verify the finished report in `runs/native-plan-choice-v1/result.json`.
+
+A CPU scheduling run with a fixed greedy `decline_request` and tied scores scheduled 2,385, 2,565, 2,597 and 2,200 additional scoring forwards on GPUs 0–3 respectively. Actual choices change subsequent prompts, candidates and decode time. Historical single-GPU DEV155 greedy evaluations took 499–542 seconds for 155 responses after model load.
+
 ## Paired teacher comparison
 
 After the scenario curriculum has completed, run this command in the project checkout on the four allocated V100s.
