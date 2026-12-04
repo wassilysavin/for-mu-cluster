@@ -35,17 +35,19 @@ The runner authenticates the original scenario receipts and checks native greedy
 
 A CPU scheduling run with a fixed greedy `decline_request` and tied scores scheduled 2,385, 2,565, 2,597 and 2,200 additional scoring forwards on GPUs 0–3 respectively. Actual choices change subsequent prompts, candidates and decode time. Historical single-GPU DEV155 greedy evaluations took 499–542 seconds for 155 responses after model load.
 
-### Expanded comparison within five hours
+### Expanded comparison with a nine-hour total budget
 
 After the pilot exits, use the same checkout and allocation.
 
 ```sh
-./cluster git pull --ff-only && ./cluster python -u plan_choice_expanded.py --hours 5
+./cluster git pull --ff-only && ./cluster python -u plan_choice_expanded.py --hours 9
 ```
 
 The expanded experiment selects 256 complete dialogues (896 turns) from the previously evaluated, open scenario DEV. Each design contributes four dialogues for each of its four wording variants. Selection uses a fixed hash and the original scenario grader. All three policies run on their own answers. The 12 original pilot dialogues are reported separately. Each group of 16 in the fixed run order covers all 16 designs. Each group of 64 covers every design and wording combination. The oracle exercised 87 domain functions across the selected dialogues.
 
-The budget charges the elapsed time between the pilot manifest and its final report, plus five minutes for the unrecorded pilot startup. Idle time between the completed pilot and the expanded launch is excluded. Four minutes of the remaining budget are reserved for CPU verification. The first expanded launch saves its deadline, which also applies after interruption. The model workers have a hard timer. Each complete arm/dialogue result is saved separately.
+The budget charges the elapsed time between the pilot manifest and its final report, plus five minutes for the unrecorded pilot startup. Idle time between the completed pilot and the expanded launch is excluded. Four minutes of the remaining budget are reserved for CPU verification. The model workers have a hard timer. Each complete arm/dialogue result is saved separately.
+
+The default budget is five hours. If that expanded run is already active, let its command exit before pulling the update and using the nine-hour command above. It resumes the same 256 dialogues and reuses the saved arm results. The nine-hour deadline is calculated from the original expanded start and original pilot charge. Interruptions after that start count toward the deadline. Reissuing the command keeps the same deadline.
 
 At cutoff the report shows the number of complete three-policy comparisons and scores the longest consecutive prefix made of complete groups of 16. It records whole-dialogue gains and losses for each design and the range of effects when dropping one design at a time. Read the verified result inside `runs/native-plan-choice-expanded-v1/`. Use `./cluster python plan_choice_expanded.py --report` for CPU replay if the time allowance expired during verification.
 

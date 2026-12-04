@@ -8,7 +8,9 @@ from unittest.mock import patch
 
 import plan_choice
 import plan_choice_expanded as expanded
+from diagnostics import plan_choice_budget_compat as compat
 from evaluation.functiongemma import encodeCalls
+from source_provenance import archived_record
 
 
 class FixtureDecision:
@@ -19,6 +21,34 @@ class FixtureDecision:
 
 
 class ExpandedRunnerTests(unittest.TestCase):
+    def test_published_five_hour_run_keeps_receipt_binding_after_budget_upgrade(self):
+        worker = expanded.load_worker()
+        source = {"result": {}, "manifest_sha256": "fixture", "checkpoint": {}}
+        current = expanded.experiment_identity(worker, "panel", source, {})
+        current["time_budget"] = {"hours": 5, "started": 1000, "pilot_seconds_charged": 300,
+                                  "end": 18700, "compute_end": 18460}
+        old = {**current, "files": [archived_record(expanded.ROOT, compat.ORIGINAL, item["path"])
+                                    for item in current["files"] if item["path"] != compat.COMPAT_FILE]}
+        saved = {"protocol": old, "hardware": {"gpu": "fixture"}}
+        with tempfile.TemporaryDirectory(dir=expanded.private_directory(expanded.ROOT, ".runtime/tmp")) as tmp:
+            path = Path(tmp) / "experiment.json"
+            expanded.ledger.publish_json(path, saved)
+            data = path.read_bytes()
+            with patch.object(expanded.run, "four_gpu_identity", return_value=saved["hardware"]):
+                manifest = expanded.select_manifest(path, current, False)
+            self.assertEqual(expanded.digest(manifest), expanded.digest(saved))
+            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(expanded.select_manifest(path, current, True), manifest)
+            self.assertEqual(expanded.diagnose.read(path.with_name("budget-controller-update.json"))[
+                "original_manifest_sha256"], expanded.digest(saved))
+            for name in ("model.py", "diagnostics/plan_choice_budget.py"):
+                altered = [{**entry, "sha256": "bad"} if entry["path"] == name else entry
+                           for entry in current["files"]]
+                with self.assertRaises(ValueError):
+                    expanded.select_manifest(path, {**current, "files": altered}, True)
+            with self.assertRaises(ValueError):
+                expanded.select_manifest(path, {**current, "panel": "different"}, True)
+
     def test_soft_cutoff_applies_before_each_prediction_and_preserves_real_errors(self):
         class Predictor:
             def predict(self, arm, view):

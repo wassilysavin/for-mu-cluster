@@ -8,6 +8,7 @@ import diagnose
 import ledger
 import run
 from diagnostics import paired_teacher_cases, plan_panel_expanded
+from diagnostics.plan_choice_budget_compat import check_legacy_protocol
 from diagnostics.plan_choice_report import show, summarize
 from diagnostics.plan_choice_uncertainty import family_contrasts, show_family_contrasts
 from eval_tools.io import digest, require
@@ -54,7 +55,7 @@ def load_worker():
 def experiment_identity(worker, panel_hash, source, assets):
     recipe = worker.experiment_identity(panel_hash, source, assets)
     additional = ("plan_choice_expanded.py", "diagnostics/plan_panel_expanded.py", "diagnostics/plan_choice_budget.py",
-                  "diagnostics/plan_choice_uncertainty.py")
+                  "diagnostics/plan_choice_uncertainty.py", "diagnostics/plan_choice_budget_compat.py")
     records = {record["path"]: record for record in recipe["files"]}
     for path in additional:
         records[path] = worker.scenario.file_info(ROOT / path)
@@ -113,8 +114,26 @@ def report_progress(worker, ids, panel_hash, binding, original, source):
     print(f"Report: {path}", flush=True)
 
 
+def select_manifest(path, recipe, report_only):
+    if not path.exists():
+        require(not report_only, "Missing expanded experiment manifest")
+        return diagnose.immutable(path, {"protocol": recipe, "hardware": run.four_gpu_identity()})
+    manifest = diagnose.read(path)
+    if not report_only:
+        require(manifest["hardware"] == run.four_gpu_identity(), "Expanded comparison hardware changed")
+    if manifest["protocol"] != recipe:
+        controllers = check_legacy_protocol(ROOT, manifest["protocol"], recipe)
+        change = {"original_manifest_sha256": digest(manifest), "controllers": controllers}
+        receipt = writable_file(path.with_name("budget-controller-update.json"))
+        if receipt.exists():
+            require(diagnose.read(receipt) == change, "Budget controller receipt changed")
+        elif not report_only:
+            diagnose.immutable(receipt, change)
+    return manifest
+
+
 def execute(*, report_only=False):
-    from diagnostics.plan_choice_budget import checked_budget
+    from diagnostics.plan_choice_budget import checked_budget, effective_budget
 
     worker = load_worker()
     ids = plan_panel_expanded.dialogue_ids()
@@ -130,18 +149,15 @@ def execute(*, report_only=False):
         assets, checkpoint = worker.verified_inputs(source)
         panel_hash = plan_panel_expanded.check_panel()["panel_sha256"]
         recipe = experiment_identity(worker, panel_hash, source, assets)
-        recipe["time_budget"] = checked_budget(OUTPUT / "time-budget.json")
+        budget_path = OUTPUT / "time-budget.json"
+        recipe["time_budget"] = checked_budget(budget_path)
         private_directory(ROOT, OUTPUT.relative_to(ROOT))
         diagnose.ACTIVE_BUDGET = diagnose.DiskBudget(OUTPUT, create=not report_only)
         try:
-            if report_only:
-                manifest = diagnose.read(path)
-                require(manifest["protocol"] == recipe, "Experiment inputs or implementation changed")
-            else:
-                manifest = diagnose.immutable(path, {"protocol": recipe, "hardware": run.four_gpu_identity()})
+            manifest = select_manifest(path, recipe, report_only)
             binding = digest(manifest)
             if not report_only:
-                stop_before_next_turn(worker, recipe["time_budget"]["compute_end"])
+                stop_before_next_turn(worker, effective_budget(budget_path)["compute_end"])
                 worker.run_shards(ids, binding, checkpoint, assets, original, source)
             report_progress(worker, ids, panel_hash, binding, original, source)
         finally:
@@ -154,7 +170,7 @@ def main():
     mode.add_argument("--check", action="store_true", help="verify the selected DEV dialogues and oracle on CPU")
     mode.add_argument("--report", action="store_true", help="verify progress and report the balanced prefix on CPU")
     mode.add_argument("--compute-to-deadline", action="store_true", help=argparse.SUPPRESS)
-    mode.add_argument("--hours", type=float, default=5, help="total time budget including the original pilot (default 5)")
+    mode.add_argument("--hours", type=float, default=5, help="total hours including the pilot (default 5, maximum 9)")
     parser.add_argument("--gpus", type=int, choices=[4], default=4)
     args = parser.parse_args()
     if args.check:

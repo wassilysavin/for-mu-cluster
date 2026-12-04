@@ -8,12 +8,13 @@ import time
 
 import diagnose
 import ledger
-from eval_tools.io import require
+from eval_tools.io import digest, require
 from private_runtime import ROOT, private_directory
 from qualify_reference import writable_file
 
 
-MAX_HOURS = 5
+MAX_HOURS = 9
+EXTENSION = "time-budget-extension.json"
 PILOT_STARTUP_ALLOWANCE = 300
 REPORT_ALLOWANCE = 240
 
@@ -31,7 +32,8 @@ def pilot_charge(directory, now):
 
 
 def budget_record(hours, start, pilot_seconds):
-    require(math.isfinite(hours) and 0 < hours <= MAX_HOURS, "Set --hours between 0 (exclusive) and 5")
+    require(type(hours) in (float, int) and math.isfinite(hours) and 0 < hours <= MAX_HOURS,
+            f"Set --hours between 0 (exclusive) and {MAX_HOURS}")
     end = start + max(0, math.floor(hours * 3600) - pilot_seconds)
     return {"hours": hours, "started": start, "pilot_seconds_charged": pilot_seconds, "end": end,
             "compute_end": max(start, end - REPORT_ALLOWANCE)}
@@ -47,11 +49,27 @@ def checked_budget(path, hours=None):
     return record
 
 
+def extension_receipt(original):
+    return {"original_sha256": digest(original), "budget": budget_record(
+        MAX_HOURS, original["started"], original["pilot_seconds_charged"])}
+
+
+def effective_budget(path):
+    original = checked_budget(path)
+    extension = writable_file(path.with_name(EXTENSION))
+    if not extension.exists():
+        return original
+    expected = extension_receipt(original)
+    require(original["hours"] < MAX_HOURS and diagnose.read(extension) == expected,
+            "Invalid saved comparison budget extension")
+    return expected["budget"]
+
+
 def arm_compute_timer():
     # Default POSIX SIGALRM also terminates CUDA worker threads if the supervisor exits.
     from plan_choice_expanded import OUTPUT
 
-    record = checked_budget(OUTPUT / "time-budget.json")
+    record = effective_budget(OUTPUT / "time-budget.json")
     remaining = record["compute_end"] - time.time()
     if remaining <= 0:
         raise SystemExit(124)
@@ -79,10 +97,18 @@ def run_with_budget(hours):
         private_directory(ROOT, OUTPUT.relative_to(ROOT))
         path = writable_file(OUTPUT / "time-budget.json")
         if not path.exists():
+            require(not writable_file(path.with_name(EXTENSION)).exists(), "Missing original comparison budget")
             now = time.time()
             record = budget_record(hours, math.floor(now), pilot_charge(pilot, now))
             ledger.publish_json(path, record)
-        record = checked_budget(path, hours)
+        record = effective_budget(path)
+        if hours != record["hours"]:
+            require(hours == MAX_HOURS and record["hours"] < hours,
+                    f"Resume with the saved budget of {record['hours']:g} hours. "
+                    f"The supported extension sets a total of {MAX_HOURS} hours.")
+            extension = extension_receipt(record)
+            ledger.publish_json(writable_file(path.with_name(EXTENSION)), extension)
+            record = extension["budget"]
     entrypoint = ROOT / "plan_choice_expanded.py"
     print(f"Budget {hours:g} h. Pilot and setup charged {record['pilot_seconds_charged'] / 60:.1f} min. "
           f"GPU time remaining {max(0, record['compute_end'] - time.time()) / 60:.1f} min.", flush=True)
