@@ -1,0 +1,49 @@
+name: Teacher38 V100 backend
+
+on:
+  push:
+    branches: [cluster-python]
+    paths:
+      - .github/workflows/teacher38-backend.yml
+      - .github/scripts/publish_teacher_backend.py
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:11.8.0-devel-ubuntu22.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      BACKEND_SOURCE: ee3a81919c06e80d264a0d5ce3b5df6e5f49d722
+      BACKEND_TAG: teacher38-cu118-sm70-v1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Install build tools
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends build-essential cmake curl git python3 ca-certificates
+      - name: Fetch pinned llama.cpp
+        run: |
+          mkdir -p .runtime/backend-source
+          curl --fail --location --silent --show-error "https://github.com/ggml-org/llama.cpp/archive/$BACKEND_SOURCE.tar.gz" |
+            tar -xz --strip-components=1 -C .runtime/backend-source
+      - name: Build CUDA 11.8 for V100
+        run: |
+          cmake -S .runtime/backend-source -B .runtime/backend-build +            -D CMAKE_BUILD_TYPE=Release -D CMAKE_CUDA_ARCHITECTURES=70 +            -D GGML_CUDA=ON -D GGML_NATIVE=OFF -D GGML_OPENMP=OFF +            -D BUILD_SHARED_LIBS=OFF -D LLAMA_CURL=OFF +            -D LLAMA_BUILD_TESTS=OFF -D LLAMA_BUILD_EXAMPLES=OFF +            -D LLAMA_BUILD_TOOLS=ON -D LLAMA_BUILD_SERVER=ON +            -D CMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc"
+          cmake --build .runtime/backend-build --parallel 2 --target llama-server
+          mkdir -p .runtime/backend-dist
+          cp .runtime/backend-build/bin/llama-server .runtime/backend-dist/
+          cp .runtime/backend-source/LICENSE .runtime/backend-dist/llama-LICENSE
+          .runtime/backend-dist/llama-server --version
+          ldd .runtime/backend-dist/llama-server
+      - name: Publish immutable backend asset
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/scripts/publish_teacher_backend.py
