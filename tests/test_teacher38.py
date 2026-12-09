@@ -2,6 +2,7 @@ import json
 from io import StringIO
 import os
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Lock, Semaphore
@@ -100,6 +101,74 @@ class ArtifactTests(unittest.TestCase):
         with patch.object(teacher.memory, "_download", side_effect=fail), self.assertRaises(OSError):
             teacher.prepare(root=self.root, admit_download=Mock())
         self.assertFalse(list((self.root / teacher.CACHE_ROOT).iterdir()))
+
+    def test_killed_small_download_can_resume_without_touching_other_files(self):
+        directory = teacher._cache(self.root)
+        script = ("import os,sys; from tempfile import NamedTemporaryFile; "
+                  "s=NamedTemporaryFile(dir=sys.argv[1],prefix='.download-',suffix='.partial',delete=False); "
+                  "s.write(b'interrupted tokenizer'); s.flush(); os._exit(7)")
+        process = subprocess.run([sys.executable, "-B", "-c", script, str(directory)], check=False)
+        self.assertEqual(process.returncode, 7)
+        partial, = directory.iterdir()
+        self.assertEqual(partial.read_bytes(), b"interrupted tokenizer")
+        outside = self.root / "unrelated.txt"
+        outside.write_bytes(b"keep")
+        identity = self.prepare()
+        self.assertFalse(partial.exists())
+        self.assertEqual(outside.read_bytes(), b"keep")
+        teacher.verify_identity(identity, self.root)
+
+    def test_completed_artifacts_remain_reusable_after_stale_partial_cleanup(self):
+        identity = self.prepare()
+        directory = teacher.verify_identity(identity, self.root)
+        partial = directory / ".download-abcd123_.partial"
+        partial.write_bytes(b"partial backend")
+        partial.chmod(0o600)
+        with patch.object(teacher.memory, "_download", side_effect=AssertionError), \
+                patch.object(teacher, "_binary_download", side_effect=AssertionError):
+            self.assertEqual(teacher.prepare(root=self.root, admit_download=Mock(), download=False), identity)
+        self.assertFalse(partial.exists())
+
+    def test_unexpected_files_and_unsafe_partial_files_are_rejected_without_deletion(self):
+        directory = teacher._cache(self.root)
+        outside = self.root / "unrelated.txt"
+        outside.write_bytes(b"keep")
+        for kind in ("symlink", "hardlink", "group_writable", "world_writable", "directory", "unexpected"):
+            partial = directory / ("notes.txt" if kind == "unexpected" else ".download-abcd123_.partial")
+            if kind == "symlink":
+                partial.symlink_to(outside)
+            elif kind == "hardlink":
+                os.link(outside, partial)
+            elif kind == "directory":
+                partial.mkdir()
+            else:
+                partial.write_bytes(b"keep")
+                partial.chmod(0o660 if kind == "group_writable" else 0o602 if kind == "world_writable" else 0o600)
+            with self.subTest(kind=kind), patch.object(teacher.memory, "_download") as download, \
+                    self.assertRaises(ValueError):
+                teacher.prepare(root=self.root, admit_download=Mock())
+            download.assert_not_called()
+            self.assertTrue(partial.lstat())
+            self.assertEqual(outside.read_bytes(), b"keep")
+            if kind == "directory":
+                partial.rmdir()
+            else:
+                partial.unlink()
+
+    def test_foreign_partial_and_mixed_unexpected_inventory_are_not_deleted(self):
+        directory = teacher._cache(self.root)
+        partial = directory / ".download-abcd123_.partial"
+        partial.write_bytes(b"partial")
+        partial.chmod(0o600)
+        with patch.object(teacher.os, "getuid", return_value=os.getuid() + 1), self.assertRaises(ValueError):
+            teacher._clear_stale_downloads(directory, {"tokenizer.json", "llama-server"})
+        self.assertEqual(partial.read_bytes(), b"partial")
+        unexpected = directory / "notes.txt"
+        unexpected.write_bytes(b"keep")
+        with self.assertRaises(ValueError):
+            teacher.prepare(root=self.root, admit_download=Mock())
+        self.assertEqual(partial.read_bytes(), b"partial")
+        self.assertEqual(unexpected.read_bytes(), b"keep")
 
     def test_tampering_override_and_symlink_are_rejected(self):
         identity = self.prepare()

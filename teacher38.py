@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import stat
@@ -96,6 +97,22 @@ def _cache(root):
     return private_directory(Path(root).resolve(strict=True), CACHE_ROOT)
 
 
+def _clear_stale_downloads(directory, expected):
+    stale = []
+    for path in directory.iterdir():
+        if path.name in expected:
+            continue
+        if not re.fullmatch(r"\.download-[a-z0-9_]{8}\.partial", path.name):
+            raise ValueError("Unpinned file in the teacher artifact directory")
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_mode & 0o022):
+            raise ValueError("Unsafe interrupted teacher download; no files were removed")
+        stale.append(path)
+    for path in stale:
+        path.unlink()
+
+
 def verify_identity(identity, root=ROOT):
     if identity != expected_identity(root):
         raise ValueError("Teacher implementation or backend identity changed")
@@ -132,6 +149,7 @@ def prepare(*, admit_download, root=ROOT, download=True):
     identity = expected_identity(root)
     directory = _cache(root)
     desired = {**FILES, "llama-server": (identity["backend"]["bytes"], identity["backend"]["sha256"])}
+    _clear_stale_downloads(directory, desired)
     missing = []
     for name, (size, sha) in desired.items():
         try:
