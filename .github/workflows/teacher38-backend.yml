@@ -37,7 +37,7 @@ jobs:
       - name: Build CUDA 11.8 for V100
         shell: bash
         run: |
-          trap 'tail -45 .runtime/backend-build.log | while IFS= read -r line; do echo "::error::$line"; done' ERR
+          trap '(grep -nEi "error|fatal|unsupported|undefined" .runtime/backend-build.log | head -35; tail -10 .runtime/backend-build.log) | while IFS= read -r line; do echo "::error::$line"; done' ERR
           arguments=(
             -S .runtime/backend-source -B .runtime/backend-build
             -D CMAKE_BUILD_TYPE=Release -D CMAKE_CUDA_ARCHITECTURES=70
