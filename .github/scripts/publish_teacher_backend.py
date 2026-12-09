@@ -21,7 +21,7 @@ metadata = root / "teacher38-backend.json"
 metadata.write_text(json.dumps(identity, sort_keys=True, indent=2) + "\n")
 payload = json.dumps({"tag_name": tag, "target_commitish": os.environ["GITHUB_SHA"],
                       "name": "Qwen3.8 CUDA 11.8 V100 backend",
-                      "body": "Pinned llama.cpp, SM70, existing CUDA 11.8 runtime libraries. CPU startup checked.",
+                      "body": "Pinned llama.cpp, SM70, CUDA 11.8. Flash attention, NCCL, UI and TLS disabled. CPU version/linkage checked with the CI CUDA driver stub; GPU execution is untested. The stub is not distributed.",
                       "draft": False, "prerelease": False}).encode()
 headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
            "Content-Type": "application/json", "User-Agent": "gemprf-backend-publication"}
