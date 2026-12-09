@@ -528,6 +528,46 @@ The first round needs about 718 MiB free, including the 512 MiB reserve, two pil
 
 Results are written to `runs/train-volume-v1-4gpu-v2/comparison-760.json`. For the optional second round, use `python run.py compare --gpus 4 --rounds 2` with the same checkout and run ID. The 36-hour budget remains measured from the comparison's first start. The time gate uses the slower parallel arm, including its DEV evaluation.
 
+## Distillation versus error corrections
+
+After the active job exits, stay on `cluster-python` and run:
+
+```sh
+./cluster git pull --ff-only && ./cluster python -u distill_compare.py --gpus 4
+```
+
+The coordinator authenticates the completed `scenario-curriculum-v1` report, checkpoint `new` and its saved observations. Both arms fork that checkpoint and its optimizer state. Historical runs, the sealed TEST and application architecture are unchanged. Use a persistent terminal session on the cluster; the same command resumes saved work after interruption. Do not update source files during a run. Only the user operates the cluster.
+
+**A: ordinary distillation.** Qwen3.8-27B generates one complete three-turn trajectory for each of the 4,044 existing TRAIN scenario roots. This teacher pool is frozen and reused across rounds.
+
+The first 16 roots in each shard form a transport warmup (64 roots, 192 turns in total). At least 90% of these replies must have complete valid native batches, and at least one root must pass every answer+state check. Otherwise training stops with the raw replies saved. These roots are reused in the full 4,044-root collection. This checks adapter operation; it is not the quality benchmark or a substitute for the complete DEV.
+
+**B: corrections on student histories.** Before each of two rounds, the current B checkpoint answers those same three-turn scenarios. The teacher then answers each request from the student's exact displayed before-state, including failed exchanges. A teacher correction never replaces an earlier student response in that trajectory. First student errors, all teacher failures and rejected targets remain in the evidence.
+
+Only roots whose three teacher targets pass complete answer-and-state checks in both arms enter that round. The same root IDs enter A and B. Incomplete calls, contract errors, detected critical failures and unresolved grades are rejected. The checker verifies the teacher's actual program rather than substituting an allowed reference program. This filters demonstrations using the existing formal contract; it does not establish independent scientific adjudication. Filtering coverage and the number of admitted corrections are reported.
+
+Targets must also fit the student's native input and output limits; this is recorded separately from answer-and-state verification. A valid teacher reply on an oversized student history remains in the raw evidence and cannot silently become a truncated training example.
+
+Before each round, at least 25% of all roots and 10% of each TRAIN workflow must remain paired-admissible. These are predeclared engineering coverage gates to prevent days of repeating only a few verified labels, not statistical guarantees about dataset quality. Insufficient coverage stops that round before training and preserves all evidence.
+
+Every arm receives **4,044 optimizer updates per round**, batch size four: exactly three scenario draws and one identical common replay draw in each update. There are 12,132 scenario presentations and 4,044 replay presentations per arm per round. Admitted scenarios cycle deterministically when filtering leaves fewer than 4,044 roots; rejected roots are never silently counted as learned. The replay covers all 97 functions. Learning rate, Adafactor state handling and token-weighted completion loss use the existing frozen recipe. Full prompts and completion masks are checked with the native tokenizer, without truncation. Prompt/target token counts are reported because student and teacher histories can differ in length. Each stage must pass the existing strict four-GPU numerical and checkpoint reload pilot before training.
+
+The fresh [DEV artifact](../distillation/dev-v1.json) contains **1,024 authored dialogues, 3,712 total turns including 128 outside-scope requests**, with all 97 functions and 16 design families. Scientific parameter pairs are disjoint from the scenario TRAIN and 22 prior open TRAIN/DEV artifacts; follow-up wording is newly authored. The dataset remains a systematic developer-authored benchmark. It is not a representative independent user study or a sealed acceptance TEST. Its generating code, exclusions and exact source hashes are retained in [distillation/](../distillation/).
+
+The baseline and both arms after every round receive the same complete closed-loop DEV. The report retains primary answer+state accuracy, full-dialogue accuracy, outside-scope results, automatic critical flags, unresolved grades and paired gains/losses. It compares A/B and each arm against baseline. Unresolved grades stay in planned denominators. Confidence intervals resample the 16 authored design families; they do not imply 1,024 independent design samples. This is a one-seed diagnostic experiment, with no automatic product promotion or claim of 95% quality. No best round is selected on DEV and presented as an independent test result.
+
+The teacher is pinned to [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) and a hashed [Q8_0 GGUF](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF). It runs with the official chat template, reasoning effort `xhigh`, greedy decoding, 4,096 generated tokens, and the complete 97-function contract. Only its final complete native action batch becomes a student target; reasoning is preserved in compressed evidence. This is supervised sequence distillation, without cross-tokenizer probability matching. Length-limited reasoning is retained as a failed target, never relabelled as a complete answer.
+
+Teacher inference uses one pinned llama.cpp CUDA 11.8 / SM70 server split across all four V100s, with four request slots and FP32 KV caches. Student training uses four gradient replicas; DEV uses four independent workers with complete dialogues kept together. Phases share the existing exclusive execution lease. The teacher server inherits that lease and terminates if its parent dies.
+
+The **29,047,086,048-byte teacher file stays in sealed anonymous host RAM** and is never written to disk. It is streamed once per coordinator process, retained between phases, and released when that process exits; the GPU server closes between teacher and student phases. At least that much available RAM plus 2 GiB is required. The server backend, tokenizer and license are small project-local downloads; no package upgrades or system installation are required. Downloads use pinned hashes, and the backend is compiled in GitHub CI, not on the cluster. The download's [MIT license](../distillation/LLAMA-LICENSE) accompanies the release and this checkout. All temporary files, logs and caches stay inside the checkout. The coordinator enforces the shared 3,000,000,000-byte experiment/cache budget, including the existing Qwen cache, a 512 MiB reserve and auxiliary allowance. Disk guards can stop before an over-budget write without discarding evidence. The wall-clock duration is not capped; progress prints per-shard estimates after 25 new roots.
+
+Results are in `runs/distillation-correction-v1/result.json`. The two-round plan preserves all 4,044 scenarios and leaves more space for their auditable replies under the 3 GB policy. Ordinary JSONL targets would require about 59 MB per arm per round; the generated `training.json` instead contains readable identity/size/hash metadata and one compressed JSONL payload. It expands into bounded host RAM for random access, without an uncompressed disk file or archive. The source TRAIN and DEV in GitHub remain readable JSON/JSONL.
+
+Rollouts and DEV use lossless compressed JSON records. Teacher token IDs are stored once in a binary representation; the pinned tokenizer reproduces the exact original reasoning and raw response on CPU. The full original record hash is checked after reconstruction. No reasoning text is discarded. Checkpoint milestones share hardlinks with the latest checkpoint. A restarted rollout can repeat its last incomplete three-turn root. Training can repeat updates since the last checkpoint (at most nine); committed checkpoints and completed DEV shards are reused. Results print after every DEV and every paired round. After completion, the same command verifies stored files and replays DEV evidence on CPU without loading a model. An explicit `--report` requires a completed result. `--check` verifies the fresh DEV on CPU without loading teacher weights.
+
+Local CPU and Linux memfd tests verify protocol, isolation, resume and dataset mechanics. The CUDA backend is compiled for V100 in GitHub CI; actual teacher loading, memory use and numerical training pilots must be measured by the user's cluster run.
+
 ## Earlier wording comparison
 
 ```sh

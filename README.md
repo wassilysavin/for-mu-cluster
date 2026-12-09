@@ -14,6 +14,8 @@ The published dataset has **16,174 examples**. Its size comparison uses a matche
 
 | Task | Command |
 |---|---|
+| [Compare ordinary Qwen3.8 distillation with corrections on current FunctionGemma histories](docs/experiments.md#distillation-versus-error-corrections) | `./cluster python -u distill_compare.py --gpus 4` |
+| Read the completed distillation comparison without running models | `./cluster python distill_compare.py --report` |
 | [Train on 4,044 new scenarios and compare three checkpoints on 1,024 fresh dialogues](docs/experiments.md#scenario-curriculum) | `./cluster python -u scenario_compare.py --gpus 4` |
 | Show the saved progress or verified outcome of the scenario comparison | `./cluster python scenario_status.py` |
 | [Compare Qwen3-4B with saved FunctionGemma answers on identical histories](docs/experiments.md#paired-teacher-comparison) | `./cluster python -u paired_teacher.py --gpus 4` |
@@ -43,6 +45,7 @@ The GPU diagnostic uses the completed semantic-transfer run and its two step-815
 | Root commands and `experiments*.json` | Experiment entry points and frozen training recipes |
 | [model.py](model.py), [ledger.py](ledger.py) | FunctionGemma implementation, checkpoint handling and run identities |
 | [training/](training/) | Paired training preparation and checkpoint comparison policies |
+| [distillation/](distillation/), [distill_compare.py](distill_compare.py) | Teacher targets, fresh dialogue DEV and the matched distillation experiment |
 | [data_tools/](data_tools/) | Dataset construction, replay, prompt authoring and split checks |
 | [evaluation/](evaluation/) | Function-call contracts, dialogue state and grading rules |
 | [eval_tools/](eval_tools/) | Commands for streaming and scoring TRAIN and DEV observations |

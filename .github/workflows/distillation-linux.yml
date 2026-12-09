@@ -13,6 +13,8 @@ on:
       - tests/test_teacher38.py
       - tests/test_paired_qwen_runtime.py
       - tests/test_qwen_transport.py
+      - distillation/records.py
+      - tests/test_distillation_records.py
   pull_request:
     paths:
       - .github/workflows/distillation-linux.yml
@@ -24,6 +26,8 @@ on:
       - tests/test_teacher38.py
       - tests/test_paired_qwen_runtime.py
       - tests/test_qwen_transport.py
+      - distillation/records.py
+      - tests/test_distillation_records.py
 
 permissions:
   contents: read
@@ -48,4 +52,7 @@ jobs:
             /private_runtime.py
             /qwen_transport.py
             /reference_model.py
-      - run: python3 -m unittest -v tests.test_teacher38 tests.test_paired_qwen_runtime
+            /distillation/__init__.py
+            /distillation/records.py
+            /tests/test_distillation_records.py
+      - run: python3 -m unittest -v tests.test_teacher38 tests.test_paired_qwen_runtime tests.test_distillation_records

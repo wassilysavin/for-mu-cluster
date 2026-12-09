@@ -1,0 +1,9 @@
+{
+  "bytes": 187120952,
+  "cuda": "11.8",
+  "cuda_arch": 70,
+  "schema": 1,
+  "sha256": "b0d96643b8021c72a5c1582a216163006151e2c7c250963f4406112245d7f449",
+  "source_commit": "ee3a81919c06e80d264a0d5ce3b5df6e5f49d722",
+  "url": "https://github.com/wassilysavin/for-mu-cluster/releases/download/teacher38-cu118-sm70-v1/llama-server"
+}
