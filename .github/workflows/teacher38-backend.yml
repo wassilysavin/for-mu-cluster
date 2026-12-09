@@ -58,8 +58,9 @@ jobs:
           mkdir -p .runtime/cuda-stubs
           ln -s /usr/local/cuda/lib64/stubs/libcuda.so .runtime/cuda-stubs/libcuda.so.1
           LD_LIBRARY_PATH="$PWD/.runtime/cuda-stubs:${LD_LIBRARY_PATH:-}" .runtime/backend-dist/llama-server --version >> .runtime/backend-build.log 2>&1
-          LD_LIBRARY_PATH="$PWD/.runtime/cuda-stubs:${LD_LIBRARY_PATH:-}" ldd .runtime/backend-dist/llama-server >> .runtime/backend-build.log 2>&1
-          if grep -q "not found" .runtime/backend-build.log; then exit 1; fi
+          LD_LIBRARY_PATH="$PWD/.runtime/cuda-stubs:${LD_LIBRARY_PATH:-}" ldd .runtime/backend-dist/llama-server > .runtime/backend-dist/linkage.txt
+          cat .runtime/backend-dist/linkage.txt >> .runtime/backend-build.log
+          if grep -q "not found" .runtime/backend-dist/linkage.txt; then exit 1; fi
       - name: Publish immutable backend asset
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
