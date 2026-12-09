@@ -35,9 +35,20 @@ jobs:
           curl --fail --location --silent --show-error "https://github.com/ggml-org/llama.cpp/archive/$BACKEND_SOURCE.tar.gz" |
             tar -xz --strip-components=1 -C .runtime/backend-source
       - name: Build CUDA 11.8 for V100
+        shell: bash
         run: |
-          cmake -S .runtime/backend-source -B .runtime/backend-build +            -D CMAKE_BUILD_TYPE=Release -D CMAKE_CUDA_ARCHITECTURES=70 +            -D GGML_CUDA=ON -D GGML_NATIVE=OFF -D GGML_OPENMP=OFF +            -D BUILD_SHARED_LIBS=OFF -D LLAMA_CURL=OFF +            -D LLAMA_BUILD_TESTS=OFF -D LLAMA_BUILD_EXAMPLES=OFF +            -D LLAMA_BUILD_TOOLS=ON -D LLAMA_BUILD_SERVER=ON +            -D CMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc"
-          cmake --build .runtime/backend-build --parallel 2 --target llama-server
+          trap 'tail -45 .runtime/backend-build.log | while IFS= read -r line; do echo "::error::$line"; done' ERR
+          arguments=(
+            -S .runtime/backend-source -B .runtime/backend-build
+            -D CMAKE_BUILD_TYPE=Release -D CMAKE_CUDA_ARCHITECTURES=70
+            -D GGML_CUDA=ON -D GGML_NATIVE=OFF -D GGML_OPENMP=OFF
+            -D BUILD_SHARED_LIBS=OFF -D LLAMA_CURL=OFF
+            -D LLAMA_BUILD_TESTS=OFF -D LLAMA_BUILD_EXAMPLES=OFF
+            -D LLAMA_BUILD_TOOLS=ON -D LLAMA_BUILD_SERVER=ON
+            -D "CMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc"
+          )
+          cmake "${arguments[@]}" > .runtime/backend-build.log 2>&1
+          cmake --build .runtime/backend-build --parallel 2 --target llama-server >> .runtime/backend-build.log 2>&1
           mkdir -p .runtime/backend-dist
           cp .runtime/backend-build/bin/llama-server .runtime/backend-dist/
           cp .runtime/backend-source/LICENSE .runtime/backend-dist/llama-LICENSE
