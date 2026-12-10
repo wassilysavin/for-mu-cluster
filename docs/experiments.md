@@ -533,10 +533,14 @@ Results are written to `runs/train-volume-v1-4gpu-v2/comparison-760.json`. For t
 After the active job exits, stay on `cluster-python` and run:
 
 ```sh
-./cluster git pull --ff-only && ./cluster python -u distill_compare.py --gpus 4
+./cluster git pull --ff-only && ./cluster python -u distill_resume.py --gpus 4
 ```
 
 The coordinator authenticates the completed `scenario-curriculum-v1` report, checkpoint `new` and its saved observations. Both arms fork that checkpoint and its optimizer state. Historical runs, the sealed TEST and application architecture are unchanged. Use a persistent terminal session on the cluster; the same command resumes saved work after interruption. Do not update source files during a run. Only the user operates the cluster.
+
+The December 10 launcher repairs teacher process ownership while preserving the original frozen study. Linux binds the parent-death signal to the thread that created a child. In revision `3dfd4b7` the lazy teacher started inside a temporary inference worker; retiring that pool could kill the server after warmup. `distill_resume.py` starts a needed teacher from the persistent main thread before the pool opens. Fully cached phases use CPU replay without starting the teacher. Its parent-death protection, shared lease, model, backend, decoding and study bindings remain unchanged. The original source files stay frozen for existing receipts; use the new launcher for fresh and resumed work.
+
+Before any new teacher call, the launcher records an immutable `infrastructure/teacher-main-thread-v1.json` amendment linked to the frozen manifest and its own source hash. It authenticates existing baseline files and retains warmup journals as byte prefixes that may grow only by appending new records. The final result links this amendment. Existing baseline checks and committed teacher generations are reused; a process restart streams the RAM-only weights again.
 
 **A: ordinary distillation.** Qwen3.8-27B generates one complete three-turn trajectory for each of the 4,044 existing TRAIN scenario roots. This teacher pool is frozen and reused across rounds.
 

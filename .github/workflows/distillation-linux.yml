@@ -15,6 +15,9 @@ on:
       - tests/test_qwen_transport.py
       - distillation/records.py
       - tests/test_distillation_records.py
+      - distill_resume.py
+      - tests/test_distill_resume_linux.py
+      - tests/test_distill_resume.py
   pull_request:
     paths:
       - .github/workflows/distillation-linux.yml
@@ -28,6 +31,9 @@ on:
       - tests/test_qwen_transport.py
       - distillation/records.py
       - tests/test_distillation_records.py
+      - distill_resume.py
+      - tests/test_distill_resume_linux.py
+      - tests/test_distill_resume.py
 
 permissions:
   contents: read
@@ -55,4 +61,7 @@ jobs:
             /distillation/__init__.py
             /distillation/records.py
             /tests/test_distillation_records.py
-      - run: python3 -m unittest -v tests.test_teacher38 tests.test_paired_qwen_runtime tests.test_distillation_records
+            /distill_resume.py
+            /tests/test_distill_resume_linux.py
+            /tests/test_distill_resume.py
+      - run: python3 -m unittest -v tests.test_teacher38 tests.test_paired_qwen_runtime tests.test_distillation_records tests.test_distill_resume tests.test_distill_resume_linux
